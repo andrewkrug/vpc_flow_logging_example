@@ -594,7 +594,7 @@ The `protocol` field uses [IANA protocol numbers](https://www.iana.org/assignmen
 
 ## Training with Public CloudTrail Dataset (flaws.cloud)
 
-Want to practice analyzing AWS security logs without setting up your own infrastructure? This repository includes scripts to download and analyze a public CloudTrail dataset from [flaws.cloud](http://flaws.cloud), a security training platform by Scott Piper.
+Want to practice analyzing AWS security logs without setting up your own infrastructure? This repository includes a script that loads a public CloudTrail dataset from [flaws.cloud](http://flaws.cloud), a security training platform by Scott Piper, into Athena. Scott published the logs through [Summit Route](https://summitroute.com/blog/2020/10/09/public_dataset_of_cloudtrail_logs_from_flaws_cloud/); all credit for the dataset goes to him.
 
 ### What is the flaws Dataset?
 
@@ -606,24 +606,38 @@ The flaws dataset is a collection of real CloudTrail logs from the flaws.cloud s
 
 ### Quick Setup
 
-The easiest way to set up the flaws dataset is using the Makefile:
+The easiest way to set up the flaws dataset is using the Makefile. Create a bucket in **us-west-2** (Oregon), where the dataset lives, then run the target:
 
 ```bash
+aws s3 mb s3://my-training-bucket --region us-west-2
 make setup-cloudtrail-demo BUCKET_NAME=my-training-bucket
 ```
 
 This single command will:
-1. Download ~200MB of real CloudTrail logs from June 2017
-2. Upload them to your S3 bucket
-3. Create an Athena database (`cloudtrail_demo`)
-4. Create a properly partitioned CloudTrail table
-5. Add all partitions automatically
-6. Run a test query to verify setup
+1. Copy the 20 compressed log files (~250MB) straight from S3 into `s3://my-training-bucket/cloudtrail-demo/flaws/`. The copy happens inside AWS, so nothing is downloaded to your machine and it works in AWS CloudShell.
+2. Create an Athena database (`cloudtrail_demo`)
+3. Create an unpartitioned CloudTrail table (`cloudtrail_logs`) over those files
+4. Run a test query (top 10 event names) to verify setup
+
+The logs are copied from a course mirror, `s3://securing-the-cloud-lab-datasets-us-west-2/flaws-cloudtrail/`, which is **requester pays**: any AWS account can read it, and the copy is billed to your account (a few cents at most).
+
+Query results go to `s3://my-training-bucket/athena-results/`. The script passes that location with each query, so it does not change your Athena workgroup settings.
 
 **Prerequisites**:
-- AWS CLI configured with valid credentials
-- An existing S3 bucket or permissions to create one
-- ~200MB of local disk space for download (optional with `--skip-download`)
+- AWS CLI configured with valid credentials (AWS CloudShell works)
+- An existing S3 bucket, ideally in us-west-2
+- Permission to use Athena and the AWS Glue Data Catalog
+
+Other options for the Makefile target:
+
+```bash
+# Different database or table name (letters, numbers and underscores only)
+make setup-cloudtrail-demo BUCKET_NAME=my-training-bucket \
+  CLOUDTRAIL_DATABASE=security_training CLOUDTRAIL_TABLE=cloudtrail_events
+
+# Download the dataset from Summit Route instead of copying it within S3
+make setup-cloudtrail-demo BUCKET_NAME=my-training-bucket DOWNLOAD=1
+```
 
 ### Manual Setup
 
@@ -639,35 +653,36 @@ bash scripts/setup-cloudtrail-dataset.sh \
   --database security_training \
   --table cloudtrail_events
 
-# Skip download if you already have the files
+# Download from Summit Route instead (for use outside AWS; needs ~500MB free in /tmp)
 bash scripts/setup-cloudtrail-dataset.sh \
   --bucket my-bucket \
-  --skip-download
+  --download
 
-# Clean up local files after upload
+# Logs already in your bucket: just create the database and table
 bash scripts/setup-cloudtrail-dataset.sh \
   --bucket my-bucket \
-  --cleanup
+  --skip-copy
 ```
 
 **Script Options:**
-- `--bucket` (required): S3 bucket name for uploading logs
+- `--bucket` (required): your S3 bucket for the logs
 - `--database`: Athena database name (default: `cloudtrail_demo`)
 - `--table`: Athena table name (default: `cloudtrail_logs`)
-- `--region`: AWS region (default: `us-east-1`)
-- `--download-dir`: Local directory for downloads (default: `./data/cloudtrail`)
-- `--skip-download`: Skip download if data already exists locally
-- `--skip-upload`: Skip upload to S3 (use if already uploaded)
-- `--cleanup`: Delete local files after upload
+- `--region`: AWS region (default: `us-west-2`, where the dataset lives)
+- `--prefix`: folder in your bucket for the logs (default: `cloudtrail-demo/flaws/`)
+- `--results`: bucket for Athena query results (default: same as `--bucket`)
+- `--download`: download the tar from Summit Route into `/tmp` and upload it, instead of the S3 copy
+- `--skip-copy`: don't copy anything; the logs are already under `--prefix`
 
 ### What's in the Dataset?
 
-- **Source**: flaws.cloud security training environment
+- **Source**: flaws.cloud, published by Scott Piper ([Summit Route](https://summitroute.com/blog/2020/10/09/public_dataset_of_cloudtrail_logs_from_flaws_cloud/))
 - **AWS Account**: 811596193553
-- **Region**: us-west-2
-- **Date Range**: June 2017
-- **Records**: ~10,000+ CloudTrail events
-- **Size**: ~200MB compressed, ~2GB uncompressed
+- **Regions**: API calls against every region (the logs themselves are stored in us-west-2)
+- **Date Range**: February 2017 to October 2020
+- **Records**: ~1.9 million CloudTrail events
+- **Size**: 20 files, ~250MB compressed
+- **Layout**: flat files (`flaws_cloudtrail00.json.gz` to `flaws_cloudtrail19.json.gz`), not the `AWSLogs/<account>/CloudTrail/<region>/yyyy/mm/dd/` layout CloudTrail writes, which is why the table has no partitions. A query over the whole table scans ~250MB, about $0.001.
 
 ### Example Training Queries
 
@@ -772,15 +787,18 @@ This dataset is perfect for practicing:
 
 ### Troubleshooting the flaws Dataset
 
-**Dataset not downloading:**
+**Copy fails with AccessDenied:**
+- The dataset bucket is requester pays; the script passes `--request-payer requester` for you. If you copy by hand, add it too, along with `--copy-props none`
+- Check that your credentials can write to your own bucket
+
+**Dataset not downloading (`--download`):**
 - Check internet connectivity
-- Verify curl or wget is installed
+- Verify curl is installed
 - Try manually downloading from: https://summitroute.com/downloads/flaws_cloudtrail_logs.tar
 
 **No data in Athena queries:**
-- Verify S3 upload completed successfully: `aws s3 ls s3://YOUR-BUCKET/cloudtrail-demo/flaws.cloud/`
-- Check partitions were added: `SHOW PARTITIONS cloudtrail_demo.cloudtrail_logs;`
-- Confirm table location matches your bucket in the CREATE TABLE statement
+- Verify the copy completed: `aws s3 ls s3://YOUR-BUCKET/cloudtrail-demo/flaws/` should list 20 `.json.gz` files
+- Confirm the table location matches: `SHOW CREATE TABLE cloudtrail_demo.cloudtrail_logs;`
 
 **Query fails with "HIVE_CANNOT_OPEN_SPLIT" error:**
 - Verify the S3 bucket path in the table location is correct
@@ -792,11 +810,23 @@ This dataset is perfect for practicing:
 - Check the S3 bucket policy allows your AWS account
 - Ensure Athena has permissions to write query results to the results bucket
 
+### Cleaning Up the flaws Dataset
+
+When you are done, drop the database and delete the copied logs and query results:
+
+```bash
+aws athena start-query-execution --region us-west-2 \
+  --result-configuration OutputLocation=s3://my-training-bucket/athena-results/ \
+  --query-string 'DROP DATABASE IF EXISTS cloudtrail_demo CASCADE'
+aws s3 rm s3://my-training-bucket/cloudtrail-demo/flaws/ --recursive
+aws s3 rm s3://my-training-bucket/athena-results/ --recursive
+```
+
 ### Related Resources
 
 - **Blog Post**: [Public Dataset of CloudTrail Logs from flaws.cloud](https://summitroute.com/blog/2020/10/09/public_dataset_of_cloudtrail_logs_from_flaws_cloud/) by Scott Piper
 - **Training Site**: [flaws.cloud](http://flaws.cloud) - AWS security challenges
-- **Author**: Scott Piper ([@0xdabbad00](https://twitter.com/0xdabbad00))
+- **Author**: Scott Piper ([@0xdabbad00](https://twitter.com/0xdabbad00)), who created flaws.cloud and published this dataset
 
 ---
 

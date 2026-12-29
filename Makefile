@@ -16,7 +16,9 @@ ACCOUNT_ID ?=
 DATABASE_NAME ?= vpc_flow_logs
 TABLE_NAME ?= flow_logs
 AUTO_PARTITION_DAYS ?= 7
-DOWNLOAD_DIR ?= ./data/cloudtrail
+CLOUDTRAIL_DATABASE ?= cloudtrail_demo
+CLOUDTRAIL_TABLE ?= cloudtrail_logs
+DOWNLOAD ?=
 
 help:
 	@echo "VPC Flow Logs Makefile"
@@ -29,7 +31,7 @@ help:
 	@echo "  deploy-s3-production - Deploy production account S3 bucket"
 	@echo "  deploy-s3-security   - Deploy security tools S3 bucket"
 	@echo "  setup-athena         - Bootstrap Athena database and table for VPC Flow Logs"
-	@echo "  setup-cloudtrail-demo - Download and setup public CloudTrail dataset for training"
+	@echo "  setup-cloudtrail-demo - Copy the public flaws.cloud CloudTrail dataset to S3 and set up Athena"
 	@echo "  delete               - Delete the CloudFormation stack"
 	@echo "  clean                - Clean up local files"
 	@echo ""
@@ -49,7 +51,9 @@ help:
 	@echo "  DATABASE_NAME        - Athena database name (default: vpc_flow_logs)"
 	@echo "  TABLE_NAME           - Athena table name (default: flow_logs)"
 	@echo "  AUTO_PARTITION_DAYS  - Auto-create partitions for last N days (default: 7)"
-	@echo "  DOWNLOAD_DIR         - Directory for CloudTrail dataset downloads (default: ./data/cloudtrail)"
+	@echo "  CLOUDTRAIL_DATABASE  - Athena database for setup-cloudtrail-demo (default: cloudtrail_demo)"
+	@echo "  CLOUDTRAIL_TABLE     - Athena table for setup-cloudtrail-demo (default: cloudtrail_logs)"
+	@echo "  DOWNLOAD             - Set to 1 to download the dataset from Summit Route instead of copying it in S3"
 	@echo ""
 	@echo "Examples:"
 	@echo "  make deploy-cloudwatch VPC_ID=vpc-123456 STACK_NAME=my-flow-logs"
@@ -217,27 +221,31 @@ endif
 		--table $(TABLE_NAME) \
 		--auto-partitions $(AUTO_PARTITION_DAYS)
 
+# The flaws.cloud dataset lives in us-west-2, so this target defaults there
+# unless you pass REGION yourself.
+setup-cloudtrail-demo: REGION := $(if $(filter command line environment,$(origin REGION)),$(REGION),us-west-2)
 setup-cloudtrail-demo:
 ifndef BUCKET_NAME
 	$(error BUCKET_NAME is required. Usage: make setup-cloudtrail-demo BUCKET_NAME=my-bucket)
 endif
-	@echo "Setting up public CloudTrail dataset from flaws.cloud..."
+	@echo "Setting up the public CloudTrail dataset from flaws.cloud..."
+	@echo "(Real logs published by Scott Piper / Summit Route)"
 	@echo "Bucket: $(BUCKET_NAME)"
 	@echo "Region: $(REGION)"
-	@echo "Download Directory: $(DOWNLOAD_DIR)"
+	@echo "Database: $(CLOUDTRAIL_DATABASE)"
+	@echo "Table: $(CLOUDTRAIL_TABLE)"
 	@echo ""
 	@echo "This will:"
-	@echo "  1. Download ~200MB CloudTrail dataset from Summit Route"
-	@echo "  2. Upload to S3 bucket: $(BUCKET_NAME)"
-	@echo "  3. Create Athena database and table"
-	@echo "  4. Add partitions for all dates in dataset"
+	@echo "  1. $(if $(DOWNLOAD),Download the ~250MB dataset from Summit Route and upload it,Copy the ~250MB dataset S3-to-S3 into) s3://$(BUCKET_NAME)/cloudtrail-demo/flaws/"
+	@echo "  2. Create the Athena database and an unpartitioned CloudTrail table"
+	@echo "  3. Run a test query (top 10 event names)"
 	@echo ""
 	@bash scripts/setup-cloudtrail-dataset.sh \
 		--bucket $(BUCKET_NAME) \
 		--region $(REGION) \
-		--download-dir $(DOWNLOAD_DIR) \
-		--database cloudtrail_demo \
-		--table cloudtrail_logs
+		--database $(CLOUDTRAIL_DATABASE) \
+		--table $(CLOUDTRAIL_TABLE) \
+		$(if $(DOWNLOAD),--download)
 
 delete:
 	@echo "Deleting CloudFormation stack: $(STACK_NAME)"
@@ -258,5 +266,5 @@ delete:
 clean:
 	@echo "Cleaning up..."
 	@find . -name ".DS_Store" -delete
-	@rm -rf $(DOWNLOAD_DIR)
+	@rm -rf ./data/cloudtrail
 	@echo "Done."
