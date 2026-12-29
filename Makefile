@@ -15,7 +15,7 @@ OBJECT_LOCK ?= No
 ACCOUNT_ID ?=
 DATABASE_NAME ?= vpc_flow_logs
 TABLE_NAME ?= flow_logs
-AUTO_PARTITION_DAYS ?= 7
+WORKGROUP ?= vpc-flow-logs
 CLOUDTRAIL_DATABASE ?= cloudtrail_demo
 CLOUDTRAIL_TABLE ?= cloudtrail_logs
 DOWNLOAD ?=
@@ -50,7 +50,7 @@ help:
 	@echo "  ACCOUNT_ID           - AWS Account ID (required for setup-athena)"
 	@echo "  DATABASE_NAME        - Athena database name (default: vpc_flow_logs)"
 	@echo "  TABLE_NAME           - Athena table name (default: flow_logs)"
-	@echo "  AUTO_PARTITION_DAYS  - Auto-create partitions for last N days (default: 7)"
+	@echo "  WORKGROUP            - Athena workgroup setup-athena creates and uses (default: vpc-flow-logs)"
 	@echo "  CLOUDTRAIL_DATABASE  - Athena database for setup-cloudtrail-demo (default: cloudtrail_demo)"
 	@echo "  CLOUDTRAIL_TABLE     - Athena table for setup-cloudtrail-demo (default: cloudtrail_logs)"
 	@echo "  DOWNLOAD             - Set to 1 to download the dataset from Summit Route instead of copying it in S3"
@@ -211,7 +211,7 @@ endif
 	@echo "Region: $(REGION)"
 	@echo "Database: $(DATABASE_NAME)"
 	@echo "Table: $(TABLE_NAME)"
-	@echo "Auto-partition last $(AUTO_PARTITION_DAYS) days"
+	@echo "Workgroup: $(WORKGROUP)"
 	@echo ""
 	@bash scripts/setup-athena-table.sh \
 		--bucket $(BUCKET_NAME) \
@@ -219,7 +219,7 @@ endif
 		--region $(REGION) \
 		--database $(DATABASE_NAME) \
 		--table $(TABLE_NAME) \
-		--auto-partitions $(AUTO_PARTITION_DAYS)
+		--workgroup $(WORKGROUP)
 
 # The flaws.cloud dataset lives in us-west-2, so this target defaults there
 # unless you pass REGION yourself.

@@ -8,8 +8,9 @@ Before using these queries, ensure you have:
 
 1. VPC Flow Logs flowing to S3
 2. Athena table created (see main README.md for setup instructions)
-3. Partitions loaded for the date ranges you want to investigate
-4. Query results bucket configured in Athena
+3. The `vpc-flow-logs` workgroup that `make setup-athena` creates (it stores query results for you), or your own query results location
+
+The `dt` partition uses the same year/month/day format as the S3 folders, for example `dt = '2024/01/15'`.
 
 ## Table of Contents
 
@@ -43,7 +44,7 @@ SELECT
   SUM(bytes) as total_bytes,
   SUM(packets) as total_packets
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND start >= UNIX_TIMESTAMP(TIMESTAMP '2024-01-15 14:00:00')
   AND end <= UNIX_TIMESTAMP(TIMESTAMP '2024-01-15 18:00:00')
 GROUP BY srcaddr, dstaddr, dstport, protocol, action
@@ -67,7 +68,7 @@ SELECT
   packets,
   interface_id
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND (srcaddr = '203.0.113.10' OR dstaddr = '203.0.113.10')
 ORDER BY start;
 ```
@@ -85,7 +86,7 @@ SELECT DISTINCT
   MIN(FROM_UNIXTIME(start)) as first_seen,
   MAX(FROM_UNIXTIME(end)) as last_seen
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND (srcaddr = '203.0.113.10' OR dstaddr = '203.0.113.10')
 GROUP BY
   CASE
@@ -110,7 +111,7 @@ SELECT
     2
   ) as reject_percentage
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
 GROUP BY srcaddr, dstaddr, dstport
 HAVING COUNT(*) > 10
 ORDER BY rejected DESC
@@ -136,7 +137,7 @@ SELECT
   MAX(FROM_UNIXTIME(end)) as scan_end,
   ARRAY_AGG(DISTINCT dstport ORDER BY dstport) as ports_targeted
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND protocol = 6  -- TCP
 GROUP BY srcaddr, dstaddr
 HAVING COUNT(DISTINCT dstport) > 20  -- Adjust threshold as needed
@@ -158,7 +159,7 @@ SELECT
   MIN(FROM_UNIXTIME(start)) as sweep_start,
   MAX(FROM_UNIXTIME(end)) as sweep_end
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND protocol = 6  -- TCP
 GROUP BY srcaddr, dstport
 HAVING COUNT(DISTINCT dstaddr) > 10  -- Adjust threshold
@@ -180,7 +181,7 @@ SELECT
     2
   ) as attempts_per_second
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
 GROUP BY srcaddr, dstaddr, dstport
 HAVING COUNT(*) > 50 AND (MAX(end) - MIN(start)) > 0
 ORDER BY attempts_per_second DESC
@@ -201,7 +202,7 @@ SELECT
   SUM(bytes) as total_bytes,
   action
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND dstport NOT IN (
     20, 21, 22, 23, 25, 53, 80, 110, 143, 443, 465, 587, 993, 995,
     1433, 3306, 3389, 5432, 6379, 8080, 8443
@@ -239,7 +240,7 @@ SELECT
   bytes,
   packets
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND dstport IN (22, 135, 445, 3389, 5985, 5986)
   AND srcaddr LIKE '10.%'  -- Internal network - adjust to your CIDR
   AND dstaddr LIKE '10.%'  -- Internal network
@@ -261,7 +262,7 @@ WITH host_pairs AS (
     MIN(FROM_UNIXTIME(start)) as first_connection,
     MAX(FROM_UNIXTIME(end)) as last_connection
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND srcaddr LIKE '10.%'
     AND dstaddr LIKE '10.%'
   GROUP BY srcaddr, dstaddr
@@ -290,7 +291,7 @@ SELECT
   action,
   bytes
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND srcaddr LIKE '10.10.%'  -- Workstation subnet
   AND dstaddr LIKE '10.20.%'  -- Server subnet
   AND dstport IN (22, 3389)
@@ -309,7 +310,7 @@ SELECT
   MIN(FROM_UNIXTIME(start)) as activity_start,
   MAX(FROM_UNIXTIME(end)) as activity_end
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND srcaddr LIKE '10.%'
   AND dstaddr LIKE '10.%'
 GROUP BY srcaddr
@@ -336,7 +337,7 @@ SELECT
   ROUND(bytes / 1024.0 / 1024.0, 2) as megabytes_transferred,
   (end - start) as duration_seconds
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND srcaddr LIKE '10.%'  -- Internal network
   AND NOT (
     dstaddr LIKE '10.%' OR
@@ -368,7 +369,7 @@ WITH traffic_summary AS (
     SUM(CASE WHEN srcaddr LIKE '10.%' THEN bytes ELSE 0 END) as bytes_sent,
     SUM(CASE WHEN dstaddr LIKE '10.%' THEN bytes ELSE 0 END) as bytes_received
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND (srcaddr LIKE '10.%' OR dstaddr LIKE '10.%')
   GROUP BY
     interface_id,
@@ -408,7 +409,7 @@ SELECT
   ROUND(bytes / 1024.0 / 1024.0, 2) as megabytes,
   packets
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND srcaddr LIKE '10.%'
   AND NOT (
     dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR
@@ -437,7 +438,7 @@ SELECT
   ROUND(bytes / 1024.0 / 1024.0, 2) as megabytes,
   packets
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND srcaddr LIKE '10.%'
   AND NOT (
     dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR dstaddr LIKE '172.17.%' OR
@@ -471,7 +472,7 @@ SELECT
   ROUND(bytes / 1024.0 / 1024.0, 2) as megabytes,
   action
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND dstport IN (20, 21, 69, 445, 989, 990)
   AND srcaddr LIKE '10.%'
   AND NOT (dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR dstaddr LIKE '172.17.%' OR
@@ -508,7 +509,7 @@ SELECT
   packets,
   (end - start) as duration_seconds
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND (srcaddr = '10.0.1.50' OR dstaddr = '10.0.1.50')
 ORDER BY start;
 ```
@@ -524,7 +525,7 @@ SELECT
   COUNT(DISTINCT dstaddr) as unique_destinations,
   SUM(bytes) as total_bytes
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND srcaddr = '10.0.1.50'
 
 UNION ALL
@@ -537,7 +538,7 @@ SELECT
   COUNT(DISTINCT srcaddr) as unique_sources,
   SUM(bytes) as total_bytes
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND dstaddr = '10.0.1.50';
 ```
 
@@ -553,7 +554,7 @@ SELECT
   MIN(FROM_UNIXTIME(start)) as first_contact,
   MAX(FROM_UNIXTIME(end)) as last_contact
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND srcaddr = '10.0.1.50'
   AND NOT (
     dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR dstaddr LIKE '172.17.%' OR
@@ -580,7 +581,7 @@ SELECT
   SUM(CASE WHEN action = 'ACCEPT' THEN 1 ELSE 0 END) as successful_connections,
   SUM(CASE WHEN action = 'REJECT' THEN 1 ELSE 0 END) as blocked_connections
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND srcaddr = '10.0.1.50'
   AND dstaddr LIKE '10.%'
   AND srcaddr != dstaddr
@@ -599,7 +600,7 @@ SELECT
   MIN(FROM_UNIXTIME(start)) as first_connection,
   MAX(FROM_UNIXTIME(end)) as last_connection
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
   AND dstaddr = '10.0.1.50'
   AND srcaddr LIKE '10.%'
 GROUP BY srcaddr
@@ -623,7 +624,7 @@ SELECT
   SUM(CASE WHEN action = 'ACCEPT' THEN 1 ELSE 0 END) as accepted_flows,
   SUM(CASE WHEN action = 'REJECT' THEN 1 ELSE 0 END) as rejected_flows
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-15' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/15' AND '2024/01/16'
 GROUP BY DATE_FORMAT(FROM_UNIXTIME(start), '%Y-%m-%d %H:00')
 ORDER BY hour;
 ```
@@ -638,7 +639,7 @@ SELECT
   COUNT(DISTINCT srcaddr) as unique_sources,
   COUNT(DISTINCT dstaddr) as unique_destinations
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND start >= UNIX_TIMESTAMP(TIMESTAMP '2024-01-15 14:30:00')
   AND end <= UNIX_TIMESTAMP(TIMESTAMP '2024-01-15 15:30:00')
 GROUP BY DATE_FORMAT(FROM_UNIXTIME(start), '%Y-%m-%d %H:%i')
@@ -656,7 +657,7 @@ SELECT
   dstport,
   interface_id
 FROM vpc_flow_logs.flow_logs
-WHERE dt BETWEEN '2024-01-14' AND '2024-01-16'
+WHERE dt BETWEEN '2024/01/14' AND '2024/01/16'
   AND dstaddr = '203.0.113.10'  -- Known malicious IP
 GROUP BY srcaddr, dstaddr, dstport, interface_id
 ORDER BY first_occurrence;
@@ -675,7 +676,7 @@ WITH suspicious_windows AS (
     COUNT(*) as connection_attempts,
     SUM(CASE WHEN action = 'REJECT' THEN 1 ELSE 0 END) as rejected_count
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND srcaddr LIKE '10.%'
   GROUP BY srcaddr, FLOOR(start / 300)
 )
@@ -708,7 +709,7 @@ SELECT
   MIN(FROM_UNIXTIME(start)) as attack_start,
   MAX(FROM_UNIXTIME(end)) as attack_end
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
 GROUP BY dstaddr, dstport
 HAVING COUNT(*) > 10000  -- Adjust threshold based on normal traffic
 ORDER BY total_connections DESC
@@ -727,7 +728,7 @@ SELECT
   AVG(end - start) as avg_duration,
   COUNT(DISTINCT srcaddr) as unique_sources
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND protocol = 6  -- TCP
   AND packets < 10
   AND (end - start) < 5
@@ -749,7 +750,7 @@ WITH outbound AS (
     SUM(bytes) as bytes_sent,
     SUM(packets) as packets_sent
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND srcaddr LIKE '10.%'
     AND protocol = 17  -- UDP (common for amplification)
   GROUP BY srcaddr, dstaddr, dstport
@@ -762,7 +763,7 @@ inbound AS (
     SUM(bytes) as bytes_received,
     SUM(packets) as packets_received
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND dstaddr LIKE '10.%'
     AND protocol = 17
   GROUP BY dstaddr, srcaddr, srcport
@@ -795,7 +796,7 @@ SELECT
   MIN(FROM_UNIXTIME(start)) as flood_start,
   MAX(FROM_UNIXTIME(end)) as flood_end
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND protocol = 1  -- ICMP
 GROUP BY srcaddr, dstaddr
 HAVING COUNT(*) > 1000  -- Adjust threshold
@@ -815,7 +816,7 @@ SELECT
   MIN(FROM_UNIXTIME(start)) as first_query,
   MAX(FROM_UNIXTIME(end)) as last_query
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND dstport = 53
   AND protocol = 17  -- UDP
 GROUP BY srcaddr, dstaddr
@@ -841,7 +842,7 @@ WITH connection_intervals AS (
     LAG(start) OVER (PARTITION BY srcaddr, dstaddr, dstport ORDER BY start) as prev_start,
     start - LAG(start) OVER (PARTITION BY srcaddr, dstaddr, dstport ORDER BY start) as interval_seconds
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND srcaddr LIKE '10.%'
     AND NOT (dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR dstaddr LIKE '172.17.%' OR
              dstaddr LIKE '172.18.%' OR dstaddr LIKE '172.19.%' OR dstaddr LIKE '172.20.%' OR
@@ -883,7 +884,7 @@ SELECT
   packets,
   interface_id
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND srcaddr LIKE '10.%'
   AND NOT (dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR dstaddr LIKE '172.17.%' OR
            dstaddr LIKE '172.18.%' OR dstaddr LIKE '172.19.%' OR dstaddr LIKE '172.20.%' OR
@@ -909,7 +910,7 @@ SELECT
   MIN(FROM_UNIXTIME(start)) as first_seen,
   MAX(FROM_UNIXTIME(end)) as last_seen
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
   AND srcaddr LIKE '10.%'
   AND NOT (dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR dstaddr LIKE '172.17.%' OR
            dstaddr LIKE '172.18.%' OR dstaddr LIKE '172.19.%' OR dstaddr LIKE '172.20.%' OR
@@ -942,7 +943,7 @@ WITH daily_traffic AS (
     dt,
     SUM(bytes) as daily_bytes
   FROM vpc_flow_logs.flow_logs
-  WHERE dt BETWEEN '2024-01-08' AND '2024-01-15'
+  WHERE dt BETWEEN '2024/01/08' AND '2024/01/15'
     AND (srcaddr LIKE '10.%' OR dstaddr LIKE '10.%')
   GROUP BY
     interface_id,
@@ -959,7 +960,7 @@ stats AS (
     AVG(daily_bytes) as avg_bytes,
     STDDEV(daily_bytes) as stddev_bytes
   FROM daily_traffic
-  WHERE dt < '2024-01-15'  -- Historical baseline
+  WHERE dt < '2024/01/15'  -- Historical baseline
   GROUP BY internal_ip, interface_id
 ),
 today AS (
@@ -968,7 +969,7 @@ today AS (
     interface_id,
     daily_bytes as today_bytes
   FROM daily_traffic
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
 )
 SELECT
   t.internal_ip,
@@ -996,7 +997,7 @@ ORDER BY ABS((t.today_bytes - s.avg_bytes) / s.stddev_bytes) DESC;
 WITH baseline_destinations AS (
   SELECT DISTINCT dstaddr
   FROM vpc_flow_logs.flow_logs
-  WHERE dt BETWEEN '2024-01-08' AND '2024-01-14'  -- Previous week
+  WHERE dt BETWEEN '2024/01/08' AND '2024/01/14'  -- Previous week
     AND srcaddr LIKE '10.%'
     AND NOT (dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR dstaddr LIKE '172.17.%' OR
              dstaddr LIKE '172.18.%' OR dstaddr LIKE '172.19.%' OR dstaddr LIKE '172.20.%' OR
@@ -1014,7 +1015,7 @@ SELECT
   MIN(FROM_UNIXTIME(f.start)) as first_connection
 FROM vpc_flow_logs.flow_logs f
 LEFT JOIN baseline_destinations b ON f.dstaddr = b.dstaddr
-WHERE f.dt = '2024-01-15'
+WHERE f.dt = '2024/01/15'
   AND f.srcaddr LIKE '10.%'
   AND NOT (f.dstaddr LIKE '10.%' OR f.dstaddr LIKE '172.16.%' OR f.dstaddr LIKE '172.17.%' OR
            f.dstaddr LIKE '172.18.%' OR f.dstaddr LIKE '172.19.%' OR f.dstaddr LIKE '172.20.%' OR
@@ -1038,7 +1039,7 @@ ORDER BY total_bytes DESC;
 WITH reconnaissance AS (
   SELECT DISTINCT srcaddr
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND srcaddr LIKE '10.%'
   GROUP BY srcaddr, dstaddr
   HAVING COUNT(DISTINCT dstport) > 15  -- Port scanning
@@ -1046,14 +1047,14 @@ WITH reconnaissance AS (
 admin_access AS (
   SELECT DISTINCT srcaddr
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND dstport IN (22, 3389, 5985, 5986)  -- Admin protocols
     AND action = 'ACCEPT'
 ),
 c2_activity AS (
   SELECT DISTINCT srcaddr
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND srcaddr LIKE '10.%'
     AND NOT (dstaddr LIKE '10.%' OR dstaddr LIKE '172.16.%' OR dstaddr LIKE '172.17.%' OR
              dstaddr LIKE '172.18.%' OR dstaddr LIKE '172.19.%' OR dstaddr LIKE '172.20.%' OR
@@ -1067,7 +1068,7 @@ c2_activity AS (
 exfiltration AS (
   SELECT DISTINCT srcaddr
   FROM vpc_flow_logs.flow_logs
-  WHERE dt = '2024-01-15'
+  WHERE dt = '2024/01/15'
     AND srcaddr LIKE '10.%'
     AND bytes > 10485760  -- Large data transfers
 )
@@ -1096,10 +1097,10 @@ ORDER BY attack_stage_count DESC;
 
 ## Query Performance Tips
 
-1. **Always specify partitions**: Use `WHERE dt = 'YYYY-MM-DD'` to limit data scanned
+1. **Always specify partitions**: Use `WHERE dt = 'YYYY/MM/DD'` (the same year/month/day as the S3 folders) to limit data scanned
 2. **Use time ranges**: Further filter with `start` and `end` Unix timestamps
 3. **Limit result sets**: Use `LIMIT` when exploring data
-4. **Create targeted partitions**: Load only partitions you need for investigation
+4. **Partition projection**: the table from `make setup-athena` finds every day on its own, so there are no partitions to load
 5. **Use columnar format**: Consider converting to Parquet for repeated analysis
 6. **Monitor costs**: Check "Data scanned" in query results to estimate costs
 

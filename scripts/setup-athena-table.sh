@@ -15,6 +15,7 @@ NC='\033[0m' # No Color
 DATABASE_NAME="${DATABASE_NAME:-vpc_flow_logs}"
 TABLE_NAME="${TABLE_NAME:-flow_logs}"
 REGION="${REGION:-us-east-1}"
+WORKGROUP="${WORKGROUP:-vpc-flow-logs}"
 
 # Function to print colored output
 print_info() {
@@ -45,9 +46,11 @@ Optional Environment Variables or Options:
   TABLE_NAME or --table           Athena table name (default: flow_logs)
   REGION or --region              AWS region (default: us-east-1)
   RESULTS_BUCKET or --results     S3 bucket for Athena query results (default: same as BUCKET_NAME)
+  WORKGROUP or --workgroup        Athena workgroup the script creates and uses (default: vpc-flow-logs).
+                                  Your account's primary workgroup is never changed.
   --vpc-id VPC_ID                 Specific VPC ID to filter logs (optional)
-  --partition-dates DATES         Comma-separated dates to create partitions (format: YYYY-MM-DD)
-  --auto-partitions DAYS          Automatically create partitions for last N days
+  --partition-dates DATES         Ignored: partition projection finds every day automatically
+  --auto-partitions DAYS          Ignored: partition projection finds every day automatically
   --custom-format                 Use custom VPC Flow Log format (requires manual field mapping)
 
 Examples:
@@ -94,6 +97,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --results)
             RESULTS_BUCKET="$2"
+            shift 2
+            ;;
+        --workgroup)
+            WORKGROUP="$2"
             shift 2
             ;;
         --vpc-id)
@@ -151,6 +158,7 @@ print_info "  Database: $DATABASE_NAME"
 print_info "  Table: $TABLE_NAME"
 print_info "  S3 Bucket: $BUCKET_NAME"
 print_info "  Account ID: $ACCOUNT_ID"
+print_info "  Workgroup: $WORKGROUP"
 print_info "  Query Results: s3://$RESULTS_BUCKET/athena-results/"
 
 # Check if AWS CLI is installed
@@ -165,23 +173,21 @@ if ! aws sts get-caller-identity --region "$REGION" &> /dev/null; then
     exit 1
 fi
 
-# Step 0: Configure Athena workgroup with query results location
-print_info "Configuring Athena query results location..."
-
-# Check if the primary workgroup exists and update it
-WORKGROUP_EXISTS=$(aws athena list-work-groups \
-    --region "$REGION" \
-    --query "WorkGroups[?Name=='primary'].Name" \
-    --output text 2>/dev/null)
-
-if [ -n "$WORKGROUP_EXISTS" ]; then
-    print_info "Updating primary workgroup configuration..."
+# Step 0: Use a workgroup of our own, so the account's primary workgroup stays as it was
+WG_CONFIG="ResultConfiguration={OutputLocation=s3://$RESULTS_BUCKET/athena-results/}"
+if aws athena get-work-group --work-group "$WORKGROUP" --region "$REGION" &> /dev/null; then
+    print_info "Using existing Athena workgroup '$WORKGROUP'; setting its query result location..."
     aws athena update-work-group \
-        --work-group primary \
+        --work-group "$WORKGROUP" \
         --configuration-updates "ResultConfigurationUpdates={OutputLocation=s3://$RESULTS_BUCKET/athena-results/}" \
-        --region "$REGION" 2>/dev/null || print_warn "Could not update workgroup (may not have permissions)"
+        --region "$REGION"
 else
-    print_warn "Primary workgroup not found, will use output location in queries"
+    print_info "Creating Athena workgroup '$WORKGROUP'..."
+    aws athena create-work-group \
+        --name "$WORKGROUP" \
+        --description "VPC Flow Logs analysis (created by setup-athena-table.sh)" \
+        --configuration "$WG_CONFIG" \
+        --region "$REGION"
 fi
 
 # Ensure the S3 path exists and is accessible
@@ -200,6 +206,40 @@ aws s3api put-object \
 
 print_info "Query results will be stored at: s3://$RESULTS_BUCKET/athena-results/"
 
+# Run one Athena query in our workgroup and wait for it to finish.
+# Prints the query ID; returns non-zero (and prints the reason) if it fails.
+run_query() {
+    local sql="$1"
+    local qid state reason
+    qid=$(aws athena start-query-execution \
+        --query-string "$sql" \
+        --work-group "$WORKGROUP" \
+        --region "$REGION" \
+        --query 'QueryExecutionId' \
+        --output text) || return 1
+    for _ in $(seq 1 60); do
+        state=$(aws athena get-query-execution \
+            --query-execution-id "$qid" \
+            --region "$REGION" \
+            --query 'QueryExecution.Status.State' \
+            --output text)
+        case "$state" in
+            SUCCEEDED) echo "$qid"; return 0 ;;
+            FAILED|CANCELLED)
+                reason=$(aws athena get-query-execution \
+                    --query-execution-id "$qid" \
+                    --region "$REGION" \
+                    --query 'QueryExecution.Status.StateChangeReason' \
+                    --output text)
+                print_error "Query $qid $state: $reason" >&2
+                return 1 ;;
+        esac
+        sleep 2
+    done
+    print_error "Query $qid still $state after 2 minutes" >&2
+    return 1
+}
+
 # Create temporary SQL file
 TEMP_SQL=$(mktemp)
 trap "rm -f $TEMP_SQL" EXIT
@@ -212,14 +252,9 @@ COMMENT 'VPC Flow Logs analysis database'
 LOCATION 's3://$BUCKET_NAME/athena-database/';
 EOF
 
-aws athena start-query-execution \
-    --query-string "$(cat $TEMP_SQL)" \
-    --result-configuration "OutputLocation=s3://$RESULTS_BUCKET/athena-results/" \
-    --region "$REGION" \
-    --query 'QueryExecutionId' \
-    --output text > /dev/null
+run_query "$(cat $TEMP_SQL)" > /dev/null || exit 1
 
-print_info "Database created successfully"
+print_info "Database ready"
 
 # Step 2: Create table for VPC Flow Logs (default format)
 print_info "Creating Athena table '$TABLE_NAME' for VPC Flow Logs..."
@@ -231,7 +266,11 @@ else
     S3_LOCATION="s3://$BUCKET_NAME/AWSLogs/$ACCOUNT_ID/vpcflowlogs/$REGION/"
 fi
 
-# Create table DDL for default VPC Flow Log format (version 2)
+# Create table DDL for default VPC Flow Log format (version 2).
+# Flow logs are written to .../<region>/yyyy/MM/dd/, so the projected dt partition
+# uses that format too. Filter with it, for example: WHERE dt = '2024/01/15'
+# or WHERE dt >= '2024/01/15'. Partition projection finds every day on its own,
+# so there are no partitions to add.
 cat > "$TEMP_SQL" << EOF
 CREATE EXTERNAL TABLE IF NOT EXISTS ${DATABASE_NAME}.${TABLE_NAME} (
   version int,
@@ -259,139 +298,47 @@ TBLPROPERTIES (
   "skip.header.line.count"="1",
   "projection.enabled" = "true",
   "projection.dt.type" = "date",
-  "projection.dt.format" = "yyyy-MM-dd",
-  "projection.dt.range" = "2020-01-01,NOW",
+  "projection.dt.format" = "yyyy/MM/dd",
+  "projection.dt.range" = "2020/01/01,NOW",
   "projection.dt.interval" = "1",
   "projection.dt.interval.unit" = "DAYS",
   "storage.location.template" = "$S3_LOCATION\${dt}"
 );
 EOF
 
-QUERY_ID=$(aws athena start-query-execution \
-    --query-string "$(cat $TEMP_SQL)" \
-    --query-execution-context "Database=$DATABASE_NAME" \
-    --result-configuration "OutputLocation=s3://$RESULTS_BUCKET/athena-results/" \
-    --region "$REGION" \
-    --query 'QueryExecutionId' \
-    --output text)
-
-# Wait for table creation to complete
-print_info "Waiting for table creation to complete (Query ID: $QUERY_ID)..."
-sleep 3
-
-STATUS=$(aws athena get-query-execution \
-    --query-execution-id "$QUERY_ID" \
-    --region "$REGION" \
-    --query 'QueryExecution.Status.State' \
-    --output text)
-
-if [ "$STATUS" = "SUCCEEDED" ]; then
-    print_info "Table '$TABLE_NAME' created successfully with partition projection enabled"
+print_info "Creating the table and waiting for it..."
+if run_query "$(cat $TEMP_SQL)" > /dev/null; then
+    print_info "Table '$TABLE_NAME' created with partition projection (dt = yyyy/MM/dd)"
 else
-    print_error "Table creation failed. Status: $STATUS"
-    aws athena get-query-execution \
-        --query-execution-id "$QUERY_ID" \
-        --region "$REGION" \
-        --query 'QueryExecution.Status.StateChangeReason' \
-        --output text
+    print_error "Table creation failed"
     exit 1
 fi
 
-# Step 3: Add manual partitions if requested (legacy method, not needed with projection)
-if [ -n "$PARTITION_DATES" ]; then
-    print_info "Adding manual partitions (Note: Using partition projection is recommended)..."
-    IFS=',' read -ra DATES <<< "$PARTITION_DATES"
-    for DATE in "${DATES[@]}"; do
-        # Validate date format
-        if ! [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-            print_warn "Invalid date format: $DATE (expected YYYY-MM-DD), skipping"
-            continue
-        fi
-
-        YEAR=$(echo "$DATE" | cut -d'-' -f1)
-        MONTH=$(echo "$DATE" | cut -d'-' -f2)
-        DAY=$(echo "$DATE" | cut -d'-' -f3)
-
-        cat > "$TEMP_SQL" << EOF
-ALTER TABLE ${DATABASE_NAME}.${TABLE_NAME}
-ADD IF NOT EXISTS PARTITION (dt='$DATE')
-LOCATION '$S3_LOCATION$YEAR/$MONTH/$DAY/';
-EOF
-
-        aws athena start-query-execution \
-            --query-string "$(cat $TEMP_SQL)" \
-            --query-execution-context "Database=$DATABASE_NAME" \
-            --result-configuration "OutputLocation=s3://$RESULTS_BUCKET/athena-results/" \
-            --region "$REGION" \
-            --query 'QueryExecutionId' \
-            --output text > /dev/null
-
-        print_info "  Partition added: $DATE"
-    done
-fi
-
-# Step 4: Auto-create partitions for last N days
-if [ -n "$AUTO_PARTITION_DAYS" ]; then
-    print_info "Auto-creating partitions for last $AUTO_PARTITION_DAYS days..."
-    for i in $(seq 0 $((AUTO_PARTITION_DAYS - 1))); do
-        if [[ "$OSTYPE" == "darwin"* ]]; then
-            # macOS
-            DATE=$(date -v-${i}d +%Y-%m-%d)
-        else
-            # Linux
-            DATE=$(date -d "$i days ago" +%Y-%m-%d)
-        fi
-
-        YEAR=$(echo "$DATE" | cut -d'-' -f1)
-        MONTH=$(echo "$DATE" | cut -d'-' -f2)
-        DAY=$(echo "$DATE" | cut -d'-' -f3)
-
-        cat > "$TEMP_SQL" << EOF
-ALTER TABLE ${DATABASE_NAME}.${TABLE_NAME}
-ADD IF NOT EXISTS PARTITION (dt='$DATE')
-LOCATION '$S3_LOCATION$YEAR/$MONTH/$DAY/';
-EOF
-
-        aws athena start-query-execution \
-            --query-string "$(cat $TEMP_SQL)" \
-            --query-execution-context "Database=$DATABASE_NAME" \
-            --result-configuration "OutputLocation=s3://$RESULTS_BUCKET/athena-results/" \
-            --region "$REGION" \
-            --query 'QueryExecutionId' \
-            --output text > /dev/null
-
-        print_info "  Partition added: $DATE"
-    done
+# Steps 3 and 4 (manual partitions) are no longer needed: partition projection
+# covers every day from 2020/01/01 until today.
+if [ -n "$PARTITION_DATES" ] || [ -n "$AUTO_PARTITION_DAYS" ]; then
+    print_info "Partition projection finds every day automatically; no partitions to add."
 fi
 
 # Step 5: Run a test query to verify setup
 print_info "Running test query to verify setup..."
 cat > "$TEMP_SQL" << EOF
 SELECT COUNT(*) as record_count
-FROM ${DATABASE_NAME}.${TABLE_NAME}
-LIMIT 10;
+FROM ${DATABASE_NAME}.${TABLE_NAME};
 EOF
 
-TEST_QUERY_ID=$(aws athena start-query-execution \
-    --query-string "$(cat $TEMP_SQL)" \
-    --query-execution-context "Database=$DATABASE_NAME" \
-    --result-configuration "OutputLocation=s3://$RESULTS_BUCKET/athena-results/" \
-    --region "$REGION" \
-    --query 'QueryExecutionId' \
-    --output text)
-
-sleep 5
-
-TEST_STATUS=$(aws athena get-query-execution \
-    --query-execution-id "$TEST_QUERY_ID" \
-    --region "$REGION" \
-    --query 'QueryExecution.Status.State' \
-    --output text)
-
-if [ "$TEST_STATUS" = "SUCCEEDED" ]; then
-    print_info "Test query succeeded - Athena table is ready!"
+if TEST_QUERY_ID=$(run_query "$(cat $TEMP_SQL)" 2>/dev/null); then
+    COUNT=$(aws athena get-query-results \
+        --query-execution-id "$TEST_QUERY_ID" \
+        --region "$REGION" \
+        --query 'ResultSet.Rows[1].Data[0].VarCharValue' \
+        --output text)
+    print_info "Test query succeeded: $COUNT flow log records so far"
+    if [ "$COUNT" = "0" ]; then
+        print_warn "No records yet. Flow logs reach S3 in batches about every 10 minutes; run your query again later."
+    fi
 else
-    print_warn "Test query status: $TEST_STATUS (This is normal if no data exists yet)"
+    print_warn "Test query did not succeed (see the Athena console, workgroup $WORKGROUP)"
 fi
 
 # Print summary and next steps
@@ -404,13 +351,17 @@ print_info "Configuration:"
 print_info "  Database: $DATABASE_NAME"
 print_info "  Table: ${DATABASE_NAME}.${TABLE_NAME}"
 print_info "  Region: $REGION"
+print_info "  Workgroup: $WORKGROUP"
 print_info "  Query Results: s3://$RESULTS_BUCKET/athena-results/"
 print_info ""
 print_info "Next Steps:"
 print_info "1. Open Athena Console: https://console.aws.amazon.com/athena/home?region=$REGION"
-print_info "2. Select database: $DATABASE_NAME"
+print_info "2. Choose workgroup $WORKGROUP and database $DATABASE_NAME"
 print_info "3. Run queries against table: $TABLE_NAME"
 print_info "4. Query results will automatically be saved to s3://$RESULTS_BUCKET/athena-results/"
+print_info ""
+print_info "From the CLI, add --work-group $WORKGROUP to aws athena start-query-execution."
+print_info "Filter by day with the dt partition, for example: WHERE dt = '$(date +%Y/%m/%d)'"
 print_info ""
 print_info "Example Query:"
 print_info "  SELECT * FROM ${DATABASE_NAME}.${TABLE_NAME} LIMIT 100;"
@@ -420,4 +371,8 @@ print_info "  - CloudWatch Queries: CLOUDWATCH_QUERIES.md"
 print_info "  - Athena Incident Response: ATHENA_INCIDENT_RESPONSE.md"
 print_info ""
 print_info "Note: It may take 5-15 minutes for flow logs to appear after VPC Flow Logs are enabled."
+print_info ""
+print_info "Clean up when you are done:"
+print_info "  aws athena start-query-execution --work-group $WORKGROUP --query-string \"DROP DATABASE $DATABASE_NAME CASCADE\" --region $REGION"
+print_info "  aws athena delete-work-group --work-group $WORKGROUP --recursive-delete-option --region $REGION"
 print_info ""

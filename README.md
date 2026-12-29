@@ -435,6 +435,25 @@ Amazon Athena allows you to query your S3-stored flow logs using SQL, making it 
 - VPC Flow Logs already flowing to S3 (Template 2 deployed with S3 destination)
 - S3 bucket for Athena query results
 
+### Quick setup with the script
+
+`make setup-athena` does Steps 1 to 4 for you. It creates its own Athena workgroup, `vpc-flow-logs`, which stores query results in `s3://<your-flow-log-bucket>/athena-results/`, so your account's `primary` workgroup is left as it is. The table uses [partition projection](https://docs.aws.amazon.com/athena/latest/ug/partition-projection.html), so every day is found automatically. The `dt` partition has the same year/month/day format as the S3 folders:
+
+```bash
+make setup-athena BUCKET_NAME=my-vpc-flow-logs-bucket ACCOUNT_ID=123456789012 REGION=us-west-2
+aws athena start-query-execution --work-group vpc-flow-logs \
+  --query-string "SELECT * FROM vpc_flow_logs.flow_logs WHERE dt = '2024/01/15' LIMIT 10"
+```
+
+Choose the `vpc-flow-logs` workgroup in the Athena console too. To remove everything the script made:
+
+```bash
+aws athena start-query-execution --work-group vpc-flow-logs --query-string "DROP DATABASE vpc_flow_logs CASCADE"
+aws athena delete-work-group --work-group vpc-flow-logs --recursive-delete-option
+```
+
+To set it up by hand instead, follow Steps 1 to 4.
+
 ### Step 1: Set Up Athena
 
 1. **Create a query results bucket** (if you don't have one):
@@ -498,7 +517,7 @@ To improve query performance and reduce costs, add partitions for your data:
 
 ```sql
 ALTER TABLE vpc_flow_logs.flow_logs
-ADD PARTITION (dt='2024-01-15')
+ADD PARTITION (dt='2024/01/15')
 LOCATION 's3://my-vpc-flow-logs-bucket-unique-name/AWSLogs/123456789010/vpcflowlogs/us-east-1/2024/01/15/';
 ```
 
@@ -521,7 +540,7 @@ LIMIT 100;
 ```sql
 SELECT srcaddr, dstaddr, SUM(bytes) as total_bytes
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
 GROUP BY srcaddr, dstaddr
 ORDER BY total_bytes DESC
 LIMIT 20;
@@ -533,7 +552,7 @@ LIMIT 20;
 SELECT srcaddr, dstaddr, srcport, dstport, protocol, COUNT(*) as reject_count
 FROM vpc_flow_logs.flow_logs
 WHERE action = 'REJECT'
-  AND dt = '2024-01-15'
+  AND dt = '2024/01/15'
 GROUP BY srcaddr, dstaddr, srcport, dstport, protocol
 ORDER BY reject_count DESC
 LIMIT 50;
@@ -547,7 +566,7 @@ FROM vpc_flow_logs.flow_logs
 WHERE dstport = 22
   AND protocol = 6  -- TCP
   AND action = 'ACCEPT'
-  AND dt = '2024-01-15';
+  AND dt = '2024/01/15';
 ```
 
 #### Example 5: Traffic by hour
@@ -559,7 +578,7 @@ SELECT
   SUM(packets) as total_packets,
   COUNT(*) as flow_count
 FROM vpc_flow_logs.flow_logs
-WHERE dt = '2024-01-15'
+WHERE dt = '2024/01/15'
 GROUP BY DATE_FORMAT(FROM_UNIXTIME(start), '%Y-%m-%d %H:00')
 ORDER BY hour;
 ```
@@ -570,7 +589,7 @@ ORDER BY hour;
 SELECT *
 FROM vpc_flow_logs.flow_logs
 WHERE srcaddr = '192.168.1.100'
-  AND dt = '2024-01-15'
+  AND dt = '2024/01/15'
 ORDER BY start DESC;
 ```
 
